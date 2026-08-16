@@ -1,0 +1,38 @@
+{
+  "Debug": false,
+  "EnableSyslog": false,
+  "ListenAddress": ":3000",
+
+  "MySQLTopologyUser": "orc_client_user",
+  "MySQLTopologyPassword": "orc_client_password",
+  "MySQLConnectTimeoutSeconds": 1,
+
+  "BackendDB": "sqlite",
+  "SQLite3DataFile": "/var/lib/orchestrator/orchestrator.db",
+
+  "HostnameResolveMethod": "none",
+  "MySQLHostnameResolveMethod": "@@report_host",
+
+  "InstancePollSeconds": 5,
+  "DiscoverByShowSlaveHosts": true,
+  "UnseenInstanceForgetHours": 240,
+
+  "ReasonableReplicationLagSeconds": 10,
+  "ReasonableMaintenanceReplicationLagSeconds": 20,
+
+  "FailureDetectionPeriodBlockMinutes": 1,
+  "RecoveryPeriodBlockSeconds": 30,
+  "RecoveryIgnoreHostnameFilters": [],
+
+  "RecoverMasterClusterFilters": ["*"],
+  "RecoverIntermediateMasterClusterFilters": ["*"],
+
+  "FailMasterPromotionIfSQLThreadNotUpToDate": false,
+  "DetachLostReplicasAfterMasterFailover": true,
+  "ApplyMySQLPromotionAfterMasterFailover": true,
+  "MasterFailoverDetachReplicaMasterHost": false,
+
+  "AuthenticationMethod": "",
+  "StatusEndpoint": "/api/status",
+  "StatusSimpleHealth": true
+}

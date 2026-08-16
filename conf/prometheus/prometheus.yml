@@ -1,0 +1,17 @@
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+
+scrape_configs:
+  - job_name: "prometheus"
+    static_configs:
+      - targets: ["localhost:9090"]
+
+  - job_name: "mysql"
+    static_configs:
+      - targets: ["exporter-db001:9104"]
+        labels: { instance: "db001", role: "master" }
+      - targets: ["exporter-db002:9104"]
+        labels: { instance: "db002", role: "slave" }
+      - targets: ["exporter-db003:9104"]
+        labels: { instance: "db003", role: "slave" }

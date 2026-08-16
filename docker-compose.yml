@@ -1,0 +1,278 @@
+services:
+
+  # ============================================================
+  #  MySQL (Percona) — Master 1대 + Slave 2대
+  #  entrypoint 에서 설정 파일을 컨테이너 내부로 복사하고
+  #  권한을 강제로 644 로 맞춘 뒤 기동한다.
+  #  -> 호스트에서 압축을 풀었을 때 파일 권한이 어떻게 되어 있든
+  #     (world-writable 등) 영향을 받지 않는다.
+  # ============================================================
+
+  db001:
+    image: percona:5.7.30
+    container_name: db001
+    hostname: db001
+    restart: unless-stopped
+    ports: ["5001:3306"]
+    environment:
+      MYSQL_ROOT_PASSWORD: "12345"
+    entrypoint: ["bash", "-c"]
+    command:
+      - |
+        set -e
+        cp /tmp/my.cnf /etc/percona-server.conf.d/my.cnf
+        chmod 644 /etc/percona-server.conf.d/my.cnf
+        exec /docker-entrypoint.sh mysqld
+    volumes:
+      - db001-data:/var/lib/mysql
+      - ./conf/db001/my.cnf:/tmp/my.cnf:ro
+    networks: [mybridge]
+    healthcheck:
+      test: ["CMD-SHELL", "mysqladmin ping -h127.0.0.1 -uroot -p12345 --silent"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+      start_period: 30s
+
+  db002:
+    image: percona:5.7.30
+    container_name: db002
+    hostname: db002
+    restart: unless-stopped
+    ports: ["5002:3306"]
+    environment:
+      MYSQL_ROOT_PASSWORD: "12345"
+    entrypoint: ["bash", "-c"]
+    command:
+      - |
+        set -e
+        cp /tmp/my.cnf /etc/percona-server.conf.d/my.cnf
+        chmod 644 /etc/percona-server.conf.d/my.cnf
+        exec /docker-entrypoint.sh mysqld
+    volumes:
+      - db002-data:/var/lib/mysql
+      - ./conf/db002/my.cnf:/tmp/my.cnf:ro
+    networks: [mybridge]
+    healthcheck:
+      test: ["CMD-SHELL", "mysqladmin ping -h127.0.0.1 -uroot -p12345 --silent"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+      start_period: 30s
+
+  db003:
+    image: percona:5.7.30
+    container_name: db003
+    hostname: db003
+    restart: unless-stopped
+    ports: ["5003:3306"]
+    environment:
+      MYSQL_ROOT_PASSWORD: "12345"
+    entrypoint: ["bash", "-c"]
+    command:
+      - |
+        set -e
+        cp /tmp/my.cnf /etc/percona-server.conf.d/my.cnf
+        chmod 644 /etc/percona-server.conf.d/my.cnf
+        exec /docker-entrypoint.sh mysqld
+    volumes:
+      - db003-data:/var/lib/mysql
+      - ./conf/db003/my.cnf:/tmp/my.cnf:ro
+    networks: [mybridge]
+    healthcheck:
+      test: ["CMD-SHELL", "mysqladmin ping -h127.0.0.1 -uroot -p12345 --silent"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+      start_period: 30s
+
+  # ============================================================
+  #  초기 설정 (1회 실행 후 종료)
+  #  setup.sh 는 실행권한 없이 "bash /setup/setup.sh" 로 직접
+  #  호출되므로 호스트의 chmod +x 여부와 무관하게 항상 동작한다.
+  # ============================================================
+
+  setup:
+    image: percona:5.7.30
+    container_name: setup
+    entrypoint: ["bash", "/setup/setup.sh"]
+    volumes:
+      - ./setup:/setup:ro
+    networks: [mybridge]
+    depends_on:
+      db001: { condition: service_healthy }
+      db002: { condition: service_healthy }
+      db003: { condition: service_healthy }
+    restart: "no"
+
+  # ============================================================
+  #  Orchestrator — 자동 Failover
+  # ============================================================
+
+  orchestrator:
+    image: openarkcode/orchestrator:3.2.6
+    container_name: orchestrator
+    hostname: orchestrator
+    restart: unless-stopped
+    ports: ["3000:3000"]
+    volumes:
+      - orchestrator-data:/var/lib/orchestrator
+      - ./conf/orchestrator/orchestrator.conf.json:/etc/orchestrator.conf.json:ro
+    networks: [mybridge]
+    depends_on:
+      setup: { condition: service_completed_successfully }
+
+  # db001, db002, db003 을 전부 Orchestrator 클러스터로 등록 (1회 실행 후 종료)
+  orchestrator-discover:
+    image: curlimages/curl:8.9.1
+    container_name: orchestrator-discover
+    entrypoint:
+      - sh
+      - -c
+      - |
+        echo "Orchestrator 기동 대기..."
+        for i in $$(seq 1 60); do
+          curl -sf http://orchestrator:3000/api/status > /dev/null && break
+          sleep 2
+        done
+
+        echo "클러스터 등록: db001"
+        curl -s http://orchestrator:3000/api/discover/db001/3306 > /dev/null
+        sleep 3
+
+        echo "클러스터 등록: db002"
+        curl -s http://orchestrator:3000/api/discover/db002/3306 > /dev/null
+        sleep 2
+
+        echo "클러스터 등록: db003"
+        curl -s http://orchestrator:3000/api/discover/db003/3306 > /dev/null
+
+        echo "등록 완료"
+    networks: [mybridge]
+    depends_on:
+      orchestrator: { condition: service_started }
+      setup: { condition: service_completed_successfully }
+    restart: "no"
+
+  # ============================================================
+  #  ProxySQL — 쿼리 라우팅 (설정 파일에 전부 정의됨)
+  #  db00N 과 동일한 이유로, 설정 파일을 컨테이너 내부로 복사한 뒤
+  #  --initial 옵션으로 강제 로드한다.
+  # ============================================================
+
+  proxysql:
+    image: proxysql/proxysql:2.5.5
+    container_name: proxysql
+    hostname: proxysql
+    restart: unless-stopped
+    entrypoint: ["sh", "-c"]
+    command:
+      - |
+        set -e
+        cp /tmp/proxysql.cnf /etc/proxysql.cnf
+        chmod 644 /etc/proxysql.cnf
+        exec proxysql -f --idle-threads -c /etc/proxysql.cnf --initial
+    ports:
+      - "16032:6032"
+      - "16033:6033"
+    volumes:
+      - proxysql-data:/var/lib/proxysql
+      - ./conf/proxysql/proxysql.cnf:/tmp/proxysql.cnf:ro
+    networks: [mybridge]
+    depends_on:
+      setup: { condition: service_completed_successfully }
+
+  # ============================================================
+  #  모니터링 — Exporter + Prometheus + Grafana
+  # ============================================================
+
+  exporter-db001:
+    image: prom/mysqld-exporter:v0.15.1
+    container_name: exporter-db001
+    restart: unless-stopped
+    command:
+      - "--mysqld.address=db001:3306"
+      - "--mysqld.username=exporter"
+    environment:
+      MYSQLD_EXPORTER_PASSWORD: "exporter123"
+    networks: [mybridge]
+    depends_on:
+      setup: { condition: service_completed_successfully }
+
+  exporter-db002:
+    image: prom/mysqld-exporter:v0.15.1
+    container_name: exporter-db002
+    restart: unless-stopped
+    command:
+      - "--mysqld.address=db002:3306"
+      - "--mysqld.username=exporter"
+    environment:
+      MYSQLD_EXPORTER_PASSWORD: "exporter123"
+    networks: [mybridge]
+    depends_on:
+      setup: { condition: service_completed_successfully }
+
+  exporter-db003:
+    image: prom/mysqld-exporter:v0.15.1
+    container_name: exporter-db003
+    restart: unless-stopped
+    command:
+      - "--mysqld.address=db003:3306"
+      - "--mysqld.username=exporter"
+    environment:
+      MYSQLD_EXPORTER_PASSWORD: "exporter123"
+    networks: [mybridge]
+    depends_on:
+      setup: { condition: service_completed_successfully }
+
+  prometheus:
+    image: prom/prometheus:v2.53.0
+    container_name: prometheus
+    hostname: prometheus
+    restart: unless-stopped
+    command:
+      - "--config.file=/etc/prometheus/prometheus.yml"
+      - "--storage.tsdb.path=/prometheus"
+    ports: ["9090:9090"]
+    volumes:
+      - ./conf/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus-data:/prometheus
+    networks: [mybridge]
+    depends_on:
+      - exporter-db001
+      - exporter-db002
+      - exporter-db003
+
+  grafana:
+    image: grafana/grafana:11.1.0
+    container_name: grafana
+    hostname: grafana
+    restart: unless-stopped
+    ports: ["13000:3000"]
+    environment:
+      GF_SECURITY_ADMIN_USER: "admin"
+      GF_SECURITY_ADMIN_PASSWORD: "grafana123"
+      GF_USERS_DEFAULT_THEME: "light"
+      # ID 7362(구 PMM 대시보드) 등 Angular 기반 패널(singlestat/graph)을
+      # Grafana 11에서도 렌더링하기 위해 활성화. Grafana 12부터는 제거될 예정.
+      GF_ANGULAR_SUPPORT_ENABLED: "true"
+    volumes:
+      - grafana-data:/var/lib/grafana
+      - ./conf/grafana/provisioning:/etc/grafana/provisioning:ro
+    networks: [mybridge]
+    depends_on:
+      - prometheus
+
+volumes:
+  db001-data:
+  db002-data:
+  db003-data:
+  proxysql-data:
+  orchestrator-data:
+  prometheus-data:
+  grafana-data:
+
+networks:
+  mybridge:
+    name: mybridge
+    driver: bridge
